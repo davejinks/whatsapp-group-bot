@@ -3,6 +3,8 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 from database import get_db
 from models import Member, XPTransaction, Message
+from commands.router import route_command
+from utils.helpers import send_whatsapp_message
 
 router = APIRouter()
 
@@ -13,6 +15,7 @@ XP_RULES = {
     "imageMessage": 2,
     "videoMessage": 2,
     "documentMessage": 2,
+    "quotedMessage": 1,
 }
 
 
@@ -60,6 +63,15 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
     if webhook_type != "incomingMessageReceived":
         return {"status": "ignored"}
 
+    whatsapp_message_id = body.get("idMessage")
+
+    # Idempotency check: has this exact message already been processed?
+    existing = db.query(Message).filter(
+        Message.whatsapp_message_id == whatsapp_message_id
+    ).first()
+    if existing:
+        return {"status": "duplicate, ignored"}
+
     sender_data = body.get("senderData", {})
     message_data = body.get("messageData", {})
 
@@ -67,7 +79,6 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
     group_id = sender_data.get("chatId")
     sender_name = sender_data.get("senderName")
     message_type = message_data.get("typeMessage")
-    whatsapp_message_id = body.get("idMessage")
 
     if message_type == "deletedMessage":
         deleted_data = message_data.get("deletedMessageData", {})
@@ -88,7 +99,19 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
         db.refresh(member)
         print(f"NEW MEMBER REGISTERED: {member.name} (id={member.id})")
 
-    xp_awarded = award_xp(db, member, message_type)
+    effective_type = message_type
+    reply = route_command(text, member, db)
+    if reply is not None:
+        send_whatsapp_message(group_id, reply)
+        return {"status": "command handled"}
+    if message_type == "quotedMessage":
+        quoted_data = message_data.get("quotedMessage", {})
+        quoted_sender = quoted_data.get("participant")
+        quoted_text = quoted_data.get("textMessageData", {}).get("textMessage", "")
+        if quoted_sender == whatsapp_id:
+            effective_type = "self_quote"
+
+    xp_awarded = award_xp(db, member, effective_type)
 
     now = datetime.utcnow()
     db.add(Message(
@@ -103,6 +126,45 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
     ))
     db.commit()
 
-    print(f"[{message_type}] {sender_name} ({whatsapp_id}) in {group_id}: {text} | +{xp_awarded} XP | total: {member.xp}")
+    if message_type == "quotedMessage":
+        print(
+            f"[{message_type}] {sender_name} ({whatsapp_id}) in {group_id}: \"{text}\" (replying to: \"{quoted_text}\") | +{xp_awarded} XP | total: {member.xp}")
+    else:
+        print(
+            f"[{message_type}] {sender_name} ({whatsapp_id}) in {group_id}: {text} | +{xp_awarded} XP | total: {member.xp}")
 
     return {"status": "received"}
+
+def deduct_xp_for_deletion(db, whatsapp_message_id: str):
+    original = db.query(Message).filter(
+        Message.whatsapp_message_id == whatsapp_message_id
+    ).first()
+
+    if not original:
+        return
+
+    # Mark as deleted so it stops counting in message totals
+    original.is_spam = True
+
+    if original.xp_earned == 0:
+        db.commit()
+        return
+
+    member = db.query(Member).filter(Member.id == original.member_id).first()
+    if not member:
+        db.commit()
+        return
+
+    clawed_back = original.xp_earned
+    member.xp = max(0, member.xp - clawed_back)
+    db.add(XPTransaction(
+        member_id=member.id,
+        amount=-clawed_back,
+        reason="spam_penalty"
+    ))
+    original.xp_earned = 0
+    db.commit()
+
+    print(f"XP CLAWED BACK: -{clawed_back} from {member.name} | new total: {member.xp}")
+
+

@@ -60,7 +60,7 @@ class Message(Base):
     __tablename__ = "messages"
 
     id = Column(String(8), primary_key=True, default=generate_id)
-    whatsapp_message_id = Column(String, unique=True, index=True, nullable=True)
+    whatsapp_message_id = Column(String, unique=True, nullable=True, index=True)
     member_id = Column(String(8), ForeignKey("members.id"), nullable=False, index=True)
     group_id = Column(String, nullable=False, index=True)
     message_type = Column(String, nullable=False, default="text")
@@ -69,7 +69,6 @@ class Message(Base):
     day_of_week = Column(Integer)
     xp_earned = Column(Integer, default=0, nullable=False)
     is_spam = Column(Boolean, default=False, nullable=False)
-
     member = relationship("Member", back_populates="messages")
 
 class XPTransaction(Base):
