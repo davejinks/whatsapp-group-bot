@@ -58,5 +58,6 @@ def handle_leaderboard(args, member, db):
 
     for position, m in enumerate(all_members, start=1):
         lines.append(format_row(position, m.name, m.xp, counts.get(m.id, 0)))
+        lines.append("")
 
-    return "\n".join(lines)
+    return "\n".join(lines).strip()

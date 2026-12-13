@@ -11,3 +11,8 @@ def send_whatsapp_message(chat_id: str, message: str):
     print("RAW RESPONSE:", response.text)
 
     return response.json()
+
+def get_group_participants(group_id: str):
+    url = f"{GREEN_API_BASE_URL}/getGroupData/{GREEN_API_TOKEN_INSTANCE}"
+    response = requests.post(url, json={"groupId": group_id})
+    return response.json()
