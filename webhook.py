@@ -6,6 +6,7 @@ from models import Member, XPTransaction, Message
 from commands.router import route_command
 from commands.games_cmd import record_trivia_answer
 from utils.helpers import send_whatsapp_message
+from config import SILENT_GROUPS
 
 router = APIRouter()
 
@@ -119,22 +120,33 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
         db.refresh(member)
         print(f"NEW MEMBER REGISTERED: {member.name} (id={member.id})")
 
-    record_trivia_answer(text, member, db, body.get("timestamp"))
+    is_silent_group = group_id in SILENT_GROUPS
+    quoted_text = ""
 
-    effective_type = message_type
-    reply = route_command(text, member, db)
-    if reply is not None:
-        send_whatsapp_message(group_id, reply)
-        return {"status": "command handled"}
-    if message_type == "quotedMessage":
-        quoted_data = message_data.get("quotedMessage", {})
-        quoted_sender = normalize_whatsapp_id(quoted_data.get("participant"))
-        quoted_text = quoted_data.get("textMessageData", {}).get("textMessage", "")
-        if quoted_sender == whatsapp_id:
-            effective_type = "self_quote"
+    # 1. Skip trivia and commands completely for silent message-only groups
+    if not is_silent_group:
+        record_trivia_answer(text, member, db, body.get("timestamp"))
 
-    xp_awarded = award_xp(db, member, effective_type)
+        reply = route_command(text, member, db)
+        if reply is not None:
+            send_whatsapp_message(group_id, reply)
+            return {"status": "command handled"}
 
+    # 2. Award 0 XP in silent groups; calculate normal XP in your main group
+    if is_silent_group:
+        xp_awarded = 0
+    else:
+        effective_type = message_type
+        if message_type == "quotedMessage":
+            quoted_data = message_data.get("quotedMessage", {})
+            quoted_sender = normalize_whatsapp_id(quoted_data.get("participant"))
+            quoted_text = quoted_data.get("textMessageData", {}).get("textMessage", "")
+            if quoted_sender == whatsapp_id:
+                effective_type = "self_quote"
+
+        xp_awarded = award_xp(db, member, effective_type)
+
+    # 3. Always save the Message row (so total message counts work for all groups)
     now = datetime.utcnow()
     db.add(Message(
         whatsapp_message_id=whatsapp_message_id,
@@ -148,7 +160,7 @@ async def receive_webhook(request: Request, db: Session = Depends(get_db)):
     ))
     db.commit()
 
-    if message_type == "quotedMessage":
+    if message_type == "quotedMessage" and quoted_text:
         print(
             f"[{message_type}] {sender_name} ({whatsapp_id}) in {group_id}: \"{text}\" (replying to: \"{quoted_text}\") | +{xp_awarded} XP | total: {member.xp}")
     else:

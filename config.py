@@ -10,3 +10,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 if not GREEN_API_ID_INSTANCE or not GREEN_API_TOKEN_INSTANCE:
     raise ValueError("Missing Green API credentials in .env file")
+
+SILENT_GROUPS = {
+    "120363202676726198@g.us",
+}
